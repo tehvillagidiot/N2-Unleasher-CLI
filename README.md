@@ -1,4 +1,4 @@
-# N2-Unleasher-CLI (v1.0.0 — Initial Release)
+# N2-Unleasher-CLI (v1.0.2)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 

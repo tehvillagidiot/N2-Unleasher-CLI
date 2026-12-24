@@ -670,7 +670,7 @@ def run_gpu_stress_cli(preset="heavy", duration_s=0, cutoff_c=STRESS_CUTOFF_C):
         f"Starting headless 3D GPU load test: preset={preset} "
         f"({gs.GPU_STRESS_PRESETS[preset]['label']}), cutoff={cutoff_c:.0f} C"
     )
-    print("Press Ctrl+C to stop.\n")
+    print("Press Ctrl+C or hold Esc to stop.\n")
     last_print = [0.0]
 
     def _on_log(msg):
@@ -699,12 +699,39 @@ def run_gpu_stress_cli(preset="heavy", duration_s=0, cutoff_c=STRESS_CUTOFF_C):
         on_log=_on_log,
     )
     runner.start()
+    old_tty = None
+    fd = None
+    termios_mod = None
+    if sys.stdin.isatty():
+        try:
+            import termios as termios_mod
+            import tty
+            fd = sys.stdin.fileno()
+            old_tty = termios_mod.tcgetattr(fd)
+            tty.setcbreak(fd)
+        except Exception:
+            old_tty = None
     try:
         while runner.running:
-            time.sleep(0.25)
+            if old_tty is not None and fd is not None:
+                rlist, _, _ = select.select([fd], [], [], 0.2)
+                if rlist:
+                    ch = os.read(fd, 1)
+                    if ch == b"\x1b":
+                        print("\nStopping GPU stress test (Esc key)...")
+                        runner.stop("Stopped by user (Esc key)")
+                        break
+            else:
+                time.sleep(0.25)
     except KeyboardInterrupt:
         print("\nStopping GPU stress test...")
         runner.stop("Stopped by user (Ctrl+C)")
+    finally:
+        if old_tty is not None and fd is not None and termios_mod is not None:
+            try:
+                termios_mod.tcsetattr(fd, termios_mod.TCSADRAIN, old_tty)
+            except Exception:
+                pass
     runner.wait(timeout=5.0)
     return 1 if runner.stats.get("errors", 0) > 0 else 0
 

@@ -1,7 +1,7 @@
 """N2-Unleasher: Native GTK3 & CLI overclocking/monitoring suite for ODROID S922X boards."""
 
 APP_NAME = "N2-Unleasher"
-VERSION = "1.0.2"
+VERSION = "1.0.3"
 LICENSE = "MIT"
 LICENSE_URL = "https://opensource.org/licenses/MIT"
 

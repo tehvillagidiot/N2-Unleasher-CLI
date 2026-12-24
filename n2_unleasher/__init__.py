@@ -2,6 +2,8 @@
 
 APP_NAME = "N2-Unleasher"
 VERSION = "1.0.0"
+LICENSE = "MIT"
+LICENSE_URL = "https://opensource.org/licenses/MIT"
 
 CREDITS = (
     {

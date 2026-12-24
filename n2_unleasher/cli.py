@@ -19,7 +19,7 @@ import threading
 import time
 from contextlib import redirect_stdout
 
-from n2_unleasher import APP_NAME, CREDITS, VERSION
+from n2_unleasher import APP_NAME, CREDITS, LICENSE, VERSION
 from n2_unleasher import gpu_stress as gs
 from n2_unleasher import hardware as hw
 from n2_unleasher import helper
@@ -206,6 +206,7 @@ def print_status(as_json=False):
 
 def print_about():
     print(f"=== {APP_NAME} v{VERSION} ===")
+    print(f"License : {LICENSE} License (see LICENSE file; third-party tools & stock BL2 retain their own licenses)")
     print("Native Debian / Ubuntu / Armbian monitoring, overclocking & stability-testing suite")
     print("for ODROID S922X / G12B boards:")
     print("  - ODROID-N2       : 2208 / 2208 MHz @ 1022 mV (DDR4, GPU 1000 MHz, RAM DDR4-3000)")

@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+*.pyo
+*.dtbo
+recovery/bl2.backup.bin
+.DS_Store
+*.tmp
+*.log

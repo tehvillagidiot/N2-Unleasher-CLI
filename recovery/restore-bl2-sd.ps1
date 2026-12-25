@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
     N2-Unleasher External BL2 Recovery & Backup Tool for Windows (ODROID-N2 / N2+).
 
@@ -16,11 +16,14 @@
 
 .PARAMETER Bl2Path
     Optional path to a custom 64 KB BL2 binary to restore (defaults to bl2.stock.bin).
+.PARAMETER Force
+    Overrides the DRAM-type mismatch safety check when restoring a BL2 image.
 #>
 [CmdletBinding()]
 param(
     [switch]$VerifyOnly,
     [switch]$BackupOnly,
+    [switch]$Force,
     [string]$Bl2Path
 )
 
@@ -29,13 +32,34 @@ $ErrorActionPreference = "Stop"
 $Bl2Size = 65536
 $Bl2Offset = 512L
 $DdrSetStride = 0x270  # 624 bytes
+$DdrDramTypeRelOff = 0x0A
 $DdrIs2TRelOff = 0x0C
 $DdrFreqRelOff = 0x34
 $DdrRfcTypeRelOff = 0x3E
 $DdrTimingBinRelOff = 0x66
 
-if ([string]::IsNullOrWhiteSpace($Bl2Path)) {
-    $Bl2Path = Join-Path $PSScriptRoot "bl2.stock.bin"
+$DramTypeMap = @{
+    1 = "DDR4"
+    2 = "DDR3"
+    3 = "LPDDR3"
+    4 = "LPDDR4"
+    5 = "LPDDR4X"
+}
+
+$BundledFallbackPath = Join-Path $PSScriptRoot "bl2.stock.bin"
+$UserBackups = @(Get-ChildItem -LiteralPath $PSScriptRoot -File -Filter "bl2*.bin" -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -ine "bl2.stock.bin" -and $_.Length -eq $Bl2Size } |
+    Sort-Object LastWriteTime -Descending)
+$ExplicitBl2Path = -not [string]::IsNullOrWhiteSpace($Bl2Path)
+$UsingBundledFallback = $false
+
+if (-not $ExplicitBl2Path) {
+    if ($UserBackups.Count -gt 0) {
+        $Bl2Path = $UserBackups[0].FullName
+    } else {
+        $Bl2Path = $BundledFallbackPath
+        $UsingBundledFallback = $true
+    }
 }
 
 function Find-Bytes {
@@ -116,17 +140,21 @@ function Test-Bl2Buffer {
     }
 
     $s0 = $slots[0].Offset
+    $dramTypeCode = [int]$Buf[$s0 + $DdrDramTypeRelOff]
+    $dramType = if ($DramTypeMap.ContainsKey($dramTypeCode)) { $DramTypeMap[$dramTypeCode] } else { "Unknown($dramTypeCode)" }
     $is2t = $Buf[$s0 + $DdrIs2TRelOff]
     $rfcType = $Buf[$s0 + $DdrRfcTypeRelOff]
     $timingBin = [System.BitConverter]::ToUInt16($Buf, $s0 + $DdrTimingBinRelOff)
     return [PSCustomObject]@{
-        AcsOffset = ("0x{0:x4}" -f $acsOff)
-        Slots     = ($slots | ForEach-Object { "0x{0:x4}" -f $_.Offset })
-        FreqMHz   = $uniqueFreqs[0]
-        TimingBin = $(if ($timingBin -eq 0) { "Auto" } else { "$timingBin MHz" })
-        RfcType   = $rfcType
-        CmdRate   = $(if ($is2t -ne 0) { "2T" } else { "1T" })
-        AmlSha256 = $storedSha
+        AcsOffset    = ("0x{0:x4}" -f $acsOff)
+        Slots        = ($slots | ForEach-Object { "0x{0:x4}" -f $_.Offset })
+        DramTypeCode = $dramTypeCode
+        DramType     = $dramType
+        FreqMHz      = $uniqueFreqs[0]
+        TimingBin    = $(if ($timingBin -eq 0) { "Auto" } else { "$timingBin MHz" })
+        RfcType      = $rfcType
+        CmdRate      = $(if ($is2t -ne 0) { "2T" } else { "1T" })
+        AmlSha256    = $storedSha
     }
 }
 
@@ -215,6 +243,25 @@ public static class N2RawDisk {
 Write-Host "=== N2-Unleasher External BL2 Recovery Tool (ODROID-N2 / N2+) ===" -ForegroundColor Cyan
 
 if (-not $BackupOnly) {
+    if (-not $VerifyOnly -and -not $ExplicitBl2Path) {
+        Write-Host ""
+        if ($UserBackups.Count -gt 0) {
+            Write-Host "Detected user BL2 backup(s) in ${PSScriptRoot}:" -ForegroundColor Green
+            foreach ($b in $UserBackups) {
+                Write-Host "  - $($b.Name) ($($b.LastWriteTime))"
+            }
+        } else {
+            Write-Host "WARNING: No board-specific BL2 backup found in $PSScriptRoot." -ForegroundColor Yellow
+            Write-Host "Defaulting to bundled bl2.stock.bin (ODROID-N2 Armbian DDR4 image)." -ForegroundColor Yellow
+            Write-Host "If restoring a different board or U-Boot/FIP build, provide your own backup!" -ForegroundColor Yellow
+        }
+        $customInput = Read-Host "Enter/drag path to your BL2 backup file, or press Enter for '$Bl2Path'"
+        if (-not [string]::IsNullOrWhiteSpace($customInput)) {
+            $Bl2Path = $customInput.Trim().Trim('"').Trim("'")
+            $UsingBundledFallback = $false
+        }
+    }
+
     if (-not (Test-Path -LiteralPath $Bl2Path)) {
         throw "BL2 backup file not found: $Bl2Path"
     }
@@ -222,11 +269,13 @@ if (-not $BackupOnly) {
     $bl2Info = Test-Bl2Buffer -Buf $bl2Bytes
     $expectedFileHash = Get-BytesSha256 -Buf $bl2Bytes
 
-    Write-Host "Backup file : $Bl2Path ($($bl2Bytes.Length) bytes)"
+    $originLabel = if ($UsingBundledFallback) { " (bundled ODROID-N2 Armbian DDR4 fallback)" } else { "" }
+    Write-Host "Backup file : $Bl2Path ($($bl2Bytes.Length) bytes)$originLabel"
     Write-Host "File SHA256 : $expectedFileHash"
     Write-Host "@AML SHA256 : $($bl2Info.AmlSha256)"
     Write-Host "ACS offset  : $($bl2Info.AcsOffset) | Slots: $($bl2Info.Slots -join ', ')"
-    Write-Host "DRAM Freq   : $($bl2Info.FreqMHz) MHz (DDR4-$($bl2Info.FreqMHz * 2))"
+    Write-Host "DRAM Type   : $($bl2Info.DramType) (code $($bl2Info.DramTypeCode))"
+    Write-Host "DRAM Freq   : $($bl2Info.FreqMHz) MHz ($($bl2Info.DramType)-$($bl2Info.FreqMHz * 2))"
     Write-Host "Straps      : TimingBin=$($bl2Info.TimingBin) | RfcType=$($bl2Info.RfcType) | CmdRate=$($bl2Info.CmdRate)"
 }
 
@@ -277,9 +326,39 @@ if ($BackupOnly) {
     [System.IO.File]::WriteAllBytes($outPath, $readBuf)
     $hash = Get-BytesSha256 -Buf $readBuf
     Write-Host "SUCCESS: Saved verified BL2 backup to $outPath" -ForegroundColor Green
+    Write-Host "  DRAM Type   : $($info.DramType) (code $($info.DramTypeCode))"
     Write-Host "  DRAM Freq   : $($info.FreqMHz) MHz | TimingBin=$($info.TimingBin) | RfcType=$($info.RfcType) | CmdRate=$($info.CmdRate) | Slots: $($info.Slots -join ', ')"
     Write-Host "  File SHA256 : $hash"
     exit 0
+}
+
+Write-Host ""
+Write-Host "Inspecting current BL2 on $devPath (sectors 1..128)..."
+$curBuf = [N2RawDisk]::ReadRegion($devPath, $Bl2Offset, $Bl2Size)
+$curInfo = $null
+try {
+    $curInfo = Test-Bl2Buffer -Buf $curBuf
+} catch {
+    Write-Host "WARNING: Current SD card BL2 failed validation ($($_.Exception.Message))." -ForegroundColor Yellow
+    Write-Host "         (This is expected if the BL2 region was previously corrupted.)" -ForegroundColor Yellow
+}
+
+if ($curInfo) {
+    Write-Host ""
+    Write-Host "Current SD BL2 : $($curInfo.DramType) @ $($curInfo.FreqMHz) MHz | TimingBin=$($curInfo.TimingBin) | RfcType=$($curInfo.RfcType) | CmdRate=$($curInfo.CmdRate) | @AML=$($curInfo.AmlSha256.Substring(0,16))..."
+    Write-Host "Restore Backup : $($bl2Info.DramType) @ $($bl2Info.FreqMHz) MHz | TimingBin=$($bl2Info.TimingBin) | RfcType=$($bl2Info.RfcType) | CmdRate=$($bl2Info.CmdRate) | @AML=$($bl2Info.AmlSha256.Substring(0,16))..."
+    if ($curInfo.DramTypeCode -ne $bl2Info.DramTypeCode) {
+        if (-not $Force) {
+            Write-Host ""
+            Write-Host "ERROR: DRAM TYPE MISMATCH — REFUSING TO WRITE!" -ForegroundColor Red
+            Write-Host "  Target SD card has $($curInfo.DramType) BL2, but backup is $($bl2Info.DramType)." -ForegroundColor Red
+            Write-Host "  Flashing a mismatched BL2 (e.g. DDR4 N2 image onto LPDDR4 N2L / GO Ultra) will break boot!" -ForegroundColor Red
+            Write-Host "  Provide the matching board backup via -Bl2Path (or pass -Force only if you are certain)." -ForegroundColor Red
+            exit 1
+        } else {
+            Write-Host "WARNING: Proceeding across DRAM type mismatch due to -Force!" -ForegroundColor Red
+        }
+    }
 }
 
 Write-Host ""
@@ -297,6 +376,6 @@ if ($rbHash -ne $expectedFileHash) {
     throw "READBACK MISMATCH! expected=$expectedFileHash actual=$rbHash"
 }
 
-Write-Host "SUCCESS: Restored $($bl2Info.FreqMHz) MHz BL2 and verified exact SHA-256 readback!" -ForegroundColor Green
+Write-Host "SUCCESS: Restored $($bl2Info.DramType) $($bl2Info.FreqMHz) MHz BL2 and verified exact SHA-256 readback!" -ForegroundColor Green
 Write-Host "  SHA-256: $rbHash"
 Write-Host "Safely eject the microSD card and boot your ODROID-N2 / N2+."

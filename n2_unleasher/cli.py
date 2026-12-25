@@ -508,6 +508,13 @@ def _print_dram_status():
         print(f"RAM OC      : Disabled on {board['label']} ({board.get('ram_type', 'LPDDR4')} readout only).")
     print(f"Boot device : {info.get('boot_dev') or 'not detected'}")
     print(f"BL2 backup  : {info.get('bl2_backup') or 'none'}")
+    if board.get("ram_oc_supported", True):
+        unl = info.get("bl2_backup_confirmed")
+        if unl:
+            loc = unl.get("exported_path") or "external backup confirmed"
+            print(f"RAM OC Gate : UNLOCKED ({loc})")
+        else:
+            print("RAM OC Gate : LOCKED — run 'sudo n2-unleasher-cli dram backup <path>' first")
     ram_type = board.get("ram_type", "DDR4")
     pll = info.get("dram_pll") or {}
     if pll.get("mhz") is not None:
@@ -574,6 +581,38 @@ def cmd_dram(args):
         return _print_dram_status()
     if not _require_root_cli("Modifying BL2 DRAM settings"):
         return 1
+    if args.action == "backup":
+        if not args.target:
+            print(
+                "ERROR: Specify destination file path: sudo n2-unleasher-cli dram backup <path>",
+                file=sys.stderr,
+            )
+            return 1
+        uid = int(os.environ["SUDO_UID"]) if os.environ.get("SUDO_UID", "").isdigit() else None
+        gid = int(os.environ["SUDO_GID"]) if os.environ.get("SUDO_GID", "").isdigit() else None
+        try:
+            res = helper.dram_backup_export(args.target, owner_uid=uid, owner_gid=gid)
+        except Exception as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
+        print(res.get("message") if res.get("ok") else f"ERROR: {res.get('error')}")
+        return 0 if res.get("ok") else 1
+    if args.action == "unlock":
+        if not args.yes:
+            print(
+                "WARNING: Only unlock if you already have a verified 64 KB stock BL2 backup for this\n"
+                "exact board & U-Boot/FIP image stored safely off this SD card.\n"
+                "Pass --yes to confirm.",
+                file=sys.stderr,
+            )
+            return 1
+        try:
+            res = helper.dram_unlock_confirm()
+        except Exception as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            return 1
+        print(res.get("message") if res.get("ok") else f"ERROR: {res.get('error')}")
+        return 0 if res.get("ok") else 1
     if args.action == "restore":
         try:
             res = helper.dram_restore()
@@ -618,11 +657,12 @@ def cmd_dram(args):
         print(res.get("message") if res.get("ok") else f"ERROR: {res.get('error')}")
         return 0 if res.get("ok") else 1
     if args.action == "set":
-        if args.mhz is None:
-            print("ERROR: Specify target MHz: n2-unleasher-cli dram set <MHz> --yes", file=sys.stderr)
+        if not args.target or not str(args.target).isdigit():
+            print("ERROR: Specify target MHz: sudo n2-unleasher-cli dram set <MHz> --yes", file=sys.stderr)
             return 1
-        if args.mhz not in hw.DRAM_FREQ_LADDER:
-            print(f"ERROR: Unsupported DRAM clock {args.mhz} MHz. Allowed: {hw.DRAM_FREQ_LADDER}", file=sys.stderr)
+        mhz = int(args.target)
+        if mhz not in hw.DRAM_FREQ_LADDER:
+            print(f"ERROR: Unsupported DRAM clock {mhz} MHz. Allowed: {hw.DRAM_FREQ_LADDER}", file=sys.stderr)
             return 1
         if not args.yes:
             print(
@@ -632,7 +672,7 @@ def cmd_dram(args):
             )
             return 1
         try:
-            res = helper.dram_set_mhz(args.mhz)
+            res = helper.dram_set_mhz(mhz)
         except Exception as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             return 1
@@ -954,18 +994,33 @@ def _menu_dram_oc():
     board = hw.detect_board_info()
     print("\n--- RAM Overclock & Timing Straps (BL2) ---")
     print(f"{board.get('ram_type', 'DDR4')} voltage: Fixed at {board.get('ram_voltage_v', '1.2 V')}.")
+    print("WARNING: Back up this board's own stock 64 KB BL2 and copy it OFF this SD card before")
+    print("overclocking (BL2 must match the U-Boot/FIP in sectors 129+ for reliable recovery).")
     _print_dram_status()
     if not board.get("ram_oc_supported", True):
         print(f"\nRAM overclocking is disabled on {board['label']} ({board.get('ram_type', 'LPDDR4')} readout only).")
         return
-    print("\n  1) Set DRAM frequency (writes BL2 sectors 1..128)")
-    print("  2) Set BL2 timing straps (CL18+ timing bin / 350ns or 550ns tRFC, 2T enforced)")
-    print("  3) Revert timing straps to stock (keeps DRAM clock)")
-    print("  4) Restore full stock BL2")
+    unlocked = bool(helper._get_dram_oc_unlock_info())
+    print("\n  1) Backup stock BL2 to a safe file & unlock RAM OC (REQUIRED before overclocking)")
+    print("  2) Set DRAM frequency (writes BL2 sectors 1..128)" + ("" if unlocked else " [LOCKED]"))
+    print("  3) Set BL2 timing straps (CL18+ timing bin / 350ns or 550ns tRFC, 2T enforced)" + ("" if unlocked else " [LOCKED]"))
+    print("  4) Revert timing straps to stock (keeps DRAM clock)")
+    print("  5) Restore full stock BL2")
+    print("  6) Unlock RAM OC (already backed up externally)")
     print("  0) Back")
     c = input("Select: ").strip()
     try:
         if c == "1":
+            default_path = os.path.expanduser(f"~/bl2-{board.get('id', 'odroid')}-stock.bin")
+            dest = input(f"Save stock BL2 backup to [{default_path}]: ").strip() or default_path
+            uid = int(os.environ["SUDO_UID"]) if os.environ.get("SUDO_UID", "").isdigit() else None
+            gid = int(os.environ["SUDO_GID"]) if os.environ.get("SUDO_GID", "").isdigit() else None
+            res = helper.dram_backup_export(dest, owner_uid=uid, owner_gid=gid)
+            print(res.get("message") if res.get("ok") else f"ERROR: {res.get('error')}")
+        elif c == "2":
+            if not unlocked:
+                print("RAM overclocking is LOCKED. Select option 1 (or 6 if already backed up externally) first.")
+                return
             mhz_s = input(f"Target MHz from {hw.DRAM_FREQ_LADDER}: ").strip()
             if not mhz_s.isdigit() or int(mhz_s) not in hw.DRAM_FREQ_LADDER:
                 print("Cancelled / invalid DRAM frequency.")
@@ -976,7 +1031,10 @@ def _menu_dram_oc():
                 return
             res = helper.dram_set_mhz(target)
             print(res.get("message") if res.get("ok") else f"ERROR: {res.get('error')}")
-        elif c == "2":
+        elif c == "3":
+            if not unlocked:
+                print("RAM overclocking is LOCKED. Select option 1 (or 6 if already backed up externally) first.")
+                return
             tbin_s = input(f"Timing bin MHz {hw.DDR_TIMING_BIN_OPTIONS} (0=Auto, blank=skip): ").strip()
             rfc_s = input("tRFC type 7 (350ns) or 8 (550ns stock) (blank=skip): ").strip()
             tbin = int(tbin_s) if tbin_s.isdigit() else None
@@ -991,17 +1049,23 @@ def _menu_dram_oc():
                 return
             res = helper.dram_set_timings(max_core_timing_freq=tbin, ddr_rfc_type=rfc)
             print(res.get("message") if res.get("ok") else f"ERROR: {res.get('error')}")
-        elif c == "3":
+        elif c == "4":
             if input("Type YES to revert BL2 timing straps from stock backup (keeps DRAM clock): ").strip() != "YES":
                 print("Cancelled.")
                 return
             res = helper.dram_revert_timings()
             print(res.get("message") if res.get("ok") else f"ERROR: {res.get('error')}")
-        elif c == "4":
+        elif c == "5":
             if input("Type YES to restore stock BL2: ").strip() != "YES":
                 print("Cancelled.")
                 return
             res = helper.dram_restore()
+            print(res.get("message") if res.get("ok") else f"ERROR: {res.get('error')}")
+        elif c == "6":
+            if input("Type YES to confirm you already have an off-device BL2 backup for this board: ").strip() != "YES":
+                print("Cancelled.")
+                return
+            res = helper.dram_unlock_confirm()
             print(res.get("message") if res.get("ok") else f"ERROR: {res.get('error')}")
     except Exception as exc:
         print(f"ERROR: {exc}")
@@ -1190,9 +1254,9 @@ def build_parser():
     p_ov.add_argument("target", choices=("cpu", "gpu"))
     p_ov.add_argument("action", choices=("install", "remove"))
 
-    p_dram = sub.add_parser("dram", help="Inspect, set frequency, set/revert timing straps, or restore BL2 (root)")
-    p_dram.add_argument("action", choices=("status", "set", "timings", "timings-revert", "restore"))
-    p_dram.add_argument("mhz", nargs="?", type=int, default=None)
+    p_dram = sub.add_parser("dram", help="Inspect, back up, unlock, overclock, or restore BL2 (root)")
+    p_dram.add_argument("action", choices=("status", "backup", "unlock", "set", "timings", "timings-revert", "restore"))
+    p_dram.add_argument("target", nargs="?", default=None, help="Target MHz for 'set' or destination file path for 'backup'")
     p_dram.add_argument("--timing-bin", type=int, choices=tuple(hw.DDR_TIMING_BIN_OPTIONS), default=None)
     p_dram.add_argument("--rfc", type=int, choices=(7, 8), default=None)
     p_dram.add_argument("--yes", action="store_true")

@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 # Ensure package import works even when pkexec resets PYTHONPATH
 _SCRIPT_DIR = os.path.dirname(os.path.realpath(__file__))
@@ -31,6 +32,7 @@ LEGACY_STATE_DIR = "/var/lib/odroid-n2-oc"
 BASELINE_FILE = os.path.join(STATE_DIR, "baseline.json")
 ARMBIAN_ENV_BAK = os.path.join(STATE_DIR, "armbianEnv.txt.orig")
 BL2_BACKUP_FILE = os.path.join(STATE_DIR, "bl2.stock.bin")
+BL2_UNLOCK_FILE = os.path.join(STATE_DIR, "bl2_backup_confirmed.json")
 LEGACY_BL2_BACKUP_FILE = os.path.join(LEGACY_STATE_DIR, "bl2.stock.bin")
 APPLY_SCRIPT = "/usr/local/sbin/n2-unleasher-apply.sh"
 
@@ -588,6 +590,126 @@ def _find_stock_bl2_backup():
     return None
 
 
+def _get_dram_oc_unlock_info():
+    if not os.path.isfile(BL2_UNLOCK_FILE):
+        return None
+    try:
+        with open(BL2_UNLOCK_FILE, "r", encoding="utf-8") as f:
+            data = json.load(f)
+        return data if isinstance(data, dict) else None
+    except Exception:
+        return None
+
+
+def dram_backup_export(dest_path, owner_uid=None, owner_gid=None):
+    """Export the board's stock 64 KB BL2 to a user-chosen path and unlock RAM OC."""
+    require_root()
+    if not dest_path or not str(dest_path).strip():
+        return {"ok": False, "error": "Destination backup file path is required."}
+    dest = os.path.abspath(os.path.expanduser(str(dest_path).strip()))
+
+    boot_dev = detect_boot_mmc_dev()
+    bak = _find_stock_bl2_backup()
+    if bak:
+        with open(bak, "rb") as f:
+            buf = f.read()
+        source_note = bak
+    else:
+        if not boot_dev:
+            return {"ok": False, "error": "Could not detect MMC/SD boot block device."}
+        buf = _read_boot_bl2(boot_dev)
+        _ensure_state_dir()
+        hw.inspect_bl2_bytes(buf)
+        with open(BL2_BACKUP_FILE, "wb") as f:
+            f.write(buf)
+        os.chmod(BL2_BACKUP_FILE, 0o600)
+        source_note = f"{boot_dev} sectors 1..128"
+
+    info = hw.inspect_bl2_bytes(buf)
+    sha = hashlib.sha256(buf).hexdigest()
+
+    parent = os.path.dirname(dest)
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    with open(dest, "wb") as f:
+        f.write(buf)
+    os.chmod(dest, 0o644)
+    if owner_uid is not None and owner_gid is not None and owner_uid >= 0 and owner_gid >= 0:
+        try:
+            os.chown(dest, int(owner_uid), int(owner_gid))
+        except OSError:
+            pass
+
+    with open(dest, "rb") as f:
+        rb_sha = hashlib.sha256(f.read()).hexdigest()
+    if rb_sha != sha:
+        return {"ok": False, "error": f"Backup readback SHA-256 mismatch: expected={sha} actual={rb_sha}"}
+
+    board = hw.detect_board_info()
+    unlock_data = {
+        "exported_path": dest,
+        "source": source_note,
+        "sha256": sha,
+        "dram_mhz": info["dram_mhz"],
+        "board": board["label"],
+        "confirmed_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+    }
+    _ensure_state_dir()
+    with open(BL2_UNLOCK_FILE, "w", encoding="utf-8") as f:
+        json.dump(unlock_data, f, indent=2)
+    os.chmod(BL2_UNLOCK_FILE, 0o600)
+
+    return {
+        "ok": True,
+        "path": dest,
+        "sha256": sha,
+        "dram_mhz": info["dram_mhz"],
+        "source": source_note,
+        "unlocked": True,
+        "unlock_info": unlock_data,
+        "message": (
+            f"Saved verified stock BL2 ({info['dram_mhz']} MHz, SHA-256 {sha[:16]}...) to {dest} "
+            "and unlocked RAM overclocking. Copy this file OFF the SD card (to a USB drive, PC, or "
+            "network share) so you can pass it to recovery\\restore-bl2-sd.ps1 on Windows if a clock "
+            "or timing change prevents boot."
+        ),
+    }
+
+
+def dram_unlock_confirm(source="external"):
+    """Unlock RAM OC after user confirms they already hold an off-device BL2 backup."""
+    require_root()
+    _ensure_state_dir()
+    if not _find_stock_bl2_backup():
+        boot_dev = detect_boot_mmc_dev()
+        if boot_dev:
+            try:
+                cur_buf = _read_boot_bl2(boot_dev)
+                hw.inspect_bl2_bytes(cur_buf)
+                with open(BL2_BACKUP_FILE, "wb") as f:
+                    f.write(cur_buf)
+                os.chmod(BL2_BACKUP_FILE, 0o600)
+            except Exception:
+                pass
+
+    board = hw.detect_board_info()
+    unlock_data = {
+        "exported_path": None,
+        "source": source,
+        "board": board["label"],
+        "confirmed_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+    }
+    with open(BL2_UNLOCK_FILE, "w", encoding="utf-8") as f:
+        json.dump(unlock_data, f, indent=2)
+    os.chmod(BL2_UNLOCK_FILE, 0o600)
+    return {
+        "ok": True,
+        "unlocked": True,
+        "unlock_info": unlock_data,
+        "message": "RAM overclocking unlocked (user confirmed external BL2 backup).",
+    }
+
+
 def _ensure_ddr4_bl2(cur_info):
     board = hw.detect_board_info()
     if not board.get("ram_oc_supported", True):
@@ -620,6 +742,15 @@ def dram_set_mhz(target_mhz):
     err = _ensure_ddr4_bl2(cur_info)
     if err:
         return {"ok": False, "error": err}
+    if not _get_dram_oc_unlock_info():
+        return {
+            "ok": False,
+            "error": (
+                "RAM overclocking is locked until you save a verified stock BL2 backup to a safe, "
+                "accessible location (use 'Save Stock BL2 Backup & Unlock RAM OC' in the GUI or "
+                "'sudo n2-unleasher-cli dram backup <path>')."
+            ),
+        }
 
     _ensure_state_dir()
     if not _find_stock_bl2_backup():
@@ -657,6 +788,15 @@ def dram_set_timings(max_core_timing_freq=None, ddr_rfc_type=None):
     err = _ensure_ddr4_bl2(cur_info)
     if err:
         return {"ok": False, "error": err}
+    if not _get_dram_oc_unlock_info():
+        return {
+            "ok": False,
+            "error": (
+                "RAM overclocking is locked until you save a verified stock BL2 backup to a safe, "
+                "accessible location (use 'Save Stock BL2 Backup & Unlock RAM OC' in the GUI or "
+                "'sudo n2-unleasher-cli dram backup <path>')."
+            ),
+        }
 
     _ensure_state_dir()
     if not _find_stock_bl2_backup():
@@ -990,6 +1130,7 @@ def status_root():
         "boot_dev": None,
         "bl2": None,
         "bl2_backup": _find_stock_bl2_backup(),
+        "bl2_backup_confirmed": _get_dram_oc_unlock_info(),
         "baseline_saved": os.path.isfile(BASELINE_FILE),
         "persistence": hw.get_persistence_status(),
     }
@@ -1165,6 +1306,11 @@ def run_selftest():
     assert _boost_safe_gov("schedutil", 1992000, _pol) == ("schedutil", False)
     assert _boost_safe_gov("performance", 2160000, _pol) == ("performance", False)
 
+    # Verify BL2 backup/unlock helper commands parse cleanly
+    _p = _build_cmd_parser()
+    assert _p.parse_args(["dram-backup", "/tmp/bl2.bin", "--uid", "1000", "--gid", "1000"]).cmd == "dram-backup"
+    assert _p.parse_args(["dram-unlock"]).cmd == "dram-unlock"
+
     print("Self-test                     : ALL CHECKS PASSED")
     return 0
 
@@ -1198,6 +1344,13 @@ def _build_cmd_parser():
 
     sub.add_parser("dram-timings-revert")
     sub.add_parser("dram-restore")
+
+    p_dbak = sub.add_parser("dram-backup")
+    p_dbak.add_argument("dest_path")
+    p_dbak.add_argument("--uid", type=int, default=None)
+    p_dbak.add_argument("--gid", type=int, default=None)
+
+    sub.add_parser("dram-unlock")
 
     p_rn = sub.add_parser("renice")
     p_rn.add_argument("pid", type=int)
@@ -1235,6 +1388,10 @@ def _dispatch_parsed(args):
         return dram_revert_timings()
     if args.cmd == "dram-restore":
         return dram_restore()
+    if args.cmd == "dram-backup":
+        return dram_backup_export(args.dest_path, owner_uid=args.uid, owner_gid=args.gid)
+    if args.cmd == "dram-unlock":
+        return dram_unlock_confirm()
     if args.cmd == "renice":
         return renice_pid(args.pid, args.nice_val)
     if args.cmd == "persist-enable":

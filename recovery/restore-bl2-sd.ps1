@@ -12,10 +12,11 @@
 
 .PARAMETER BackupOnly
     Reads sectors 1..128 from the selected removable microSD card and saves a verified
-    copy to bl2.backup.bin (recommended before N2+ users attempt DRAM overclocking).
+    64 KB copy to a user-chosen path (defaults to bl2.backup.bin beside this script).
 
 .PARAMETER Bl2Path
-    Optional path to a custom 64 KB BL2 binary to restore (defaults to bl2.stock.bin).
+    Optional path to a 64 KB BL2 backup binary (restore source, or save path with -BackupOnly).
+
 .PARAMETER Force
     Overrides the DRAM-type mismatch safety check when restoring a BL2 image.
 #>
@@ -46,19 +47,28 @@ $DramTypeMap = @{
     5 = "LPDDR4X"
 }
 
-$BundledFallbackPath = Join-Path $PSScriptRoot "bl2.stock.bin"
-$UserBackups = @(Get-ChildItem -LiteralPath $PSScriptRoot -File -Filter "bl2*.bin" -ErrorAction SilentlyContinue |
-    Where-Object { $_.Name -ine "bl2.stock.bin" -and $_.Length -eq $Bl2Size } |
+$UserBackups = @(Get-ChildItem -LiteralPath $PSScriptRoot -File -Filter "*.bin" -ErrorAction SilentlyContinue |
+    Where-Object { $_.Length -eq $Bl2Size } |
     Sort-Object LastWriteTime -Descending)
 $ExplicitBl2Path = -not [string]::IsNullOrWhiteSpace($Bl2Path)
-$UsingBundledFallback = $false
 
-if (-not $ExplicitBl2Path) {
-    if ($UserBackups.Count -gt 0) {
-        $Bl2Path = $UserBackups[0].FullName
-    } else {
-        $Bl2Path = $BundledFallbackPath
-        $UsingBundledFallback = $true
+function Select-Bl2FileDialog {
+    param([string]$InitialDir = $PSScriptRoot)
+    try {
+        Add-Type -AssemblyName System.Windows.Forms -ErrorAction Stop
+        $dlg = New-Object System.Windows.Forms.OpenFileDialog
+        $dlg.Title = "Select Your Board's 64 KB Stock BL2 Backup (.bin)"
+        $dlg.Filter = "BL2 Backup Files (*.bin)|*.bin|All Files (*.*)|*.*"
+        if ($InitialDir -and (Test-Path -LiteralPath $InitialDir)) {
+            $dlg.InitialDirectory = $InitialDir
+        }
+        if ($dlg.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) {
+            return $dlg.FileName
+        }
+        return $null
+    } catch {
+        Write-Host "File picker dialog unavailable ($($_.Exception.Message)); please enter the path directly." -ForegroundColor Yellow
+        return $null
     }
 }
 
@@ -242,41 +252,71 @@ public static class N2RawDisk {
 
 Write-Host "=== N2-Unleasher External BL2 Recovery Tool (ODROID-N2 / N2+) ===" -ForegroundColor Cyan
 
+$bl2Bytes = $null
+$bl2Info = $null
+$expectedFileHash = $null
+
 if (-not $BackupOnly) {
-    if (-not $VerifyOnly -and -not $ExplicitBl2Path) {
-        Write-Host ""
-        if ($UserBackups.Count -gt 0) {
-            Write-Host "Detected user BL2 backup(s) in ${PSScriptRoot}:" -ForegroundColor Green
-            foreach ($b in $UserBackups) {
-                Write-Host "  - $($b.Name) ($($b.LastWriteTime))"
+    if (-not $ExplicitBl2Path) {
+        if ($VerifyOnly) {
+            if ($UserBackups.Count -gt 0) {
+                $Bl2Path = $UserBackups[0].FullName
             }
         } else {
-            Write-Host "WARNING: No board-specific BL2 backup found in $PSScriptRoot." -ForegroundColor Yellow
-            Write-Host "Defaulting to bundled bl2.stock.bin (ODROID-N2 Armbian DDR4 image)." -ForegroundColor Yellow
-            Write-Host "If restoring a different board or U-Boot/FIP build, provide your own backup!" -ForegroundColor Yellow
-        }
-        $customInput = Read-Host "Enter/drag path to your BL2 backup file, or press Enter for '$Bl2Path'"
-        if (-not [string]::IsNullOrWhiteSpace($customInput)) {
-            $Bl2Path = $customInput.Trim().Trim('"').Trim("'")
-            $UsingBundledFallback = $false
+            Write-Host ""
+            Write-Host "No vendor BL2 binary is bundled. Please select your own board's 64 KB stock BL2 backup." -ForegroundColor Cyan
+            if ($UserBackups.Count -gt 0) {
+                Write-Host "Detected 64 KB .bin file(s) in ${PSScriptRoot}:" -ForegroundColor Green
+                foreach ($b in $UserBackups) {
+                    Write-Host "  - $($b.Name) ($($b.LastWriteTime))"
+                }
+                $defaultPath = $UserBackups[0].FullName
+                $userInput = Read-Host "Enter/drag path, type B to browse, or press Enter for '$defaultPath'"
+                if ([string]::IsNullOrWhiteSpace($userInput)) {
+                    $Bl2Path = $defaultPath
+                } elseif ($userInput.Trim() -ieq "B") {
+                    $Bl2Path = Select-Bl2FileDialog
+                } else {
+                    $Bl2Path = $userInput.Trim().Trim('"').Trim("'")
+                }
+            } else {
+                $userInput = Read-Host "Enter/drag path to your BL2 backup (.bin), or press B to browse (Enter to cancel)"
+                if ([string]::IsNullOrWhiteSpace($userInput)) {
+                    Write-Host "Cancelled. Back up your board's stock BL2 first via N2-Unleasher or '-BackupOnly'."
+                    exit 0
+                } elseif ($userInput.Trim() -ieq "B") {
+                    $Bl2Path = Select-Bl2FileDialog
+                } else {
+                    $Bl2Path = $userInput.Trim().Trim('"').Trim("'")
+                }
+            }
+            if ([string]::IsNullOrWhiteSpace($Bl2Path)) {
+                Write-Host "No backup file selected. Cancelled."
+                exit 0
+            }
         }
     }
 
-    if (-not (Test-Path -LiteralPath $Bl2Path)) {
-        throw "BL2 backup file not found: $Bl2Path"
-    }
-    $bl2Bytes = [System.IO.File]::ReadAllBytes($Bl2Path)
-    $bl2Info = Test-Bl2Buffer -Buf $bl2Bytes
-    $expectedFileHash = Get-BytesSha256 -Buf $bl2Bytes
+    if (-not [string]::IsNullOrWhiteSpace($Bl2Path)) {
+        if (-not (Test-Path -LiteralPath $Bl2Path)) {
+            throw "BL2 backup file not found: $Bl2Path`nCreate your own board's stock BL2 backup first via N2-Unleasher or '-BackupOnly'."
+        }
+        $bl2Bytes = [System.IO.File]::ReadAllBytes($Bl2Path)
+        $bl2Info = Test-Bl2Buffer -Buf $bl2Bytes
+        $expectedFileHash = Get-BytesSha256 -Buf $bl2Bytes
 
-    $originLabel = if ($UsingBundledFallback) { " (bundled ODROID-N2 Armbian DDR4 fallback)" } else { "" }
-    Write-Host "Backup file : $Bl2Path ($($bl2Bytes.Length) bytes)$originLabel"
-    Write-Host "File SHA256 : $expectedFileHash"
-    Write-Host "@AML SHA256 : $($bl2Info.AmlSha256)"
-    Write-Host "ACS offset  : $($bl2Info.AcsOffset) | Slots: $($bl2Info.Slots -join ', ')"
-    Write-Host "DRAM Type   : $($bl2Info.DramType) (code $($bl2Info.DramTypeCode))"
-    Write-Host "DRAM Freq   : $($bl2Info.FreqMHz) MHz ($($bl2Info.DramType)-$($bl2Info.FreqMHz * 2))"
-    Write-Host "Straps      : TimingBin=$($bl2Info.TimingBin) | RfcType=$($bl2Info.RfcType) | CmdRate=$($bl2Info.CmdRate)"
+        Write-Host "Backup file : $Bl2Path ($($bl2Bytes.Length) bytes)"
+        Write-Host "File SHA256 : $expectedFileHash"
+        Write-Host "@AML SHA256 : $($bl2Info.AmlSha256)"
+        Write-Host "ACS offset  : $($bl2Info.AcsOffset) | Slots: $($bl2Info.Slots -join ', ')"
+        Write-Host "DRAM Type   : $($bl2Info.DramType) (code $($bl2Info.DramTypeCode))"
+        Write-Host "DRAM Freq   : $($bl2Info.FreqMHz) MHz ($($bl2Info.DramType)-$($bl2Info.FreqMHz * 2))"
+        Write-Host "Straps      : TimingBin=$($bl2Info.TimingBin) | RfcType=$($bl2Info.RfcType) | CmdRate=$($bl2Info.CmdRate)"
+    } else {
+        Write-Host "No BL2 backup file provided (no vendor blob is bundled)." -ForegroundColor Yellow
+        Write-Host "  To verify a backup : .\restore-bl2-sd.ps1 -VerifyOnly -Bl2Path C:\path\to\bl2-stock.bin"
+        Write-Host "  To create a backup : .\restore-bl2-sd.ps1 -BackupOnly"
+    }
 }
 
 $eligibleDisks = @(Get-Disk | Where-Object {
@@ -319,7 +359,17 @@ Add-Type -TypeDefinition $RawDiskSource
 $devPath = "\\.\PhysicalDrive$targetNum"
 
 if ($BackupOnly) {
-    $outPath = Join-Path $PSScriptRoot "bl2.backup.bin"
+    $defaultOut = Join-Path $PSScriptRoot "bl2.backup.bin"
+    if ($ExplicitBl2Path) {
+        $outPath = $Bl2Path
+    } else {
+        $outInput = Read-Host "Save backup to path (press Enter for '$defaultOut')"
+        $outPath = if ([string]::IsNullOrWhiteSpace($outInput)) { $defaultOut } else { $outInput.Trim().Trim('"').Trim("'") }
+    }
+    $outParent = Split-Path -Parent $outPath
+    if ($outParent -and -not (Test-Path -LiteralPath $outParent)) {
+        New-Item -ItemType Directory -Path $outParent -Force | Out-Null
+    }
     Write-Host "Reading 65536 bytes (sectors 1..128) from $devPath..."
     $readBuf = [N2RawDisk]::ReadRegion($devPath, $Bl2Offset, $Bl2Size)
     $info = Test-Bl2Buffer -Buf $readBuf

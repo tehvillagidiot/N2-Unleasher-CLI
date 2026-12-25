@@ -1,4 +1,4 @@
-# N2-Unleasher-CLI (v1.0.5)
+# N2-Unleasher-CLI (v1.0.6)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
@@ -52,8 +52,8 @@ Standalone **zero-GTK headless CLI** for monitoring, stress-testing, and reversi
 Download the package from the [latest release](https://github.com/tehvillagidiot/N2-Unleasher-CLI/releases/latest) and install it with `apt`, which pulls in all required dependencies automatically:
 
 ```bash
-wget https://github.com/tehvillagidiot/N2-Unleasher-CLI/releases/download/v1.0.5/n2-unleasher-cli_1.0.5_all.deb
-sudo apt install ./n2-unleasher-cli_1.0.5_all.deb
+wget https://github.com/tehvillagidiot/N2-Unleasher-CLI/releases/download/v1.0.6/n2-unleasher-cli_1.0.6_all.deb
+sudo apt install ./n2-unleasher-cli_1.0.6_all.deb
 ```
 
 - Installs `n2-unleasher-cli` and `n2-unleasher-helper` to `/usr/bin` and the Windows recovery kit to `/usr/share/n2-unleasher-cli/recovery/`. No GTK or X11 packages are pulled in.
@@ -167,7 +167,7 @@ If a DRAM clock or timing change fails training (black screen on boot):
    ```powershell
    powershell -ExecutionPolicy Bypass -File "recovery\restore-bl2-sd.ps1"
    ```
-   *(Pass `-Bl2Path "C:\path\to\bl2-stock.bin"` to specify your saved backup directly, or drag-and-drop it at the prompt. Any `bl2*.bin` user backup placed next to the script is auto-detected first; the bundled `bl2.stock.bin` is only a fallback for matching ODROID-N2 Armbian DDR4 images.)*
+   *(No proprietary vendor BL2 image is bundled. Type `B` at the prompt to open a Windows file picker, drag-and-drop your saved backup `.bin` file from any folder/USB drive, or pass `-Bl2Path "C:\path\to\bl2-stock.bin"`. Any 64 KB `*.bin` backup placed beside the script is also detected automatically.)*
 3. Pick the microSD card's Disk Number. The script inspects the SD card's existing BL2 first and **refuses to flash across mismatched DRAM types** (for example, refusing to write a DDR4 N2 backup onto an LPDDR4 N2L / GO Ultra card unless `-Force` is explicitly passed).
 4. Review the side-by-side current vs. backup summary and type `RESTORE`.
 
@@ -192,4 +192,4 @@ Writes **ONLY bytes `512..66047` (sectors `1..128`)** with exact SHA-256 readbac
 All original source code, scripts, and documentation in this repository are licensed under the **[MIT License](LICENSE)** (`Copyright (c) 2026 tehvillagidiot`).
 
 - **No Warranty / Overclocking Risk:** This software is provided **"AS IS"**, without warranty of any kind. Overclocking CPU, GPU, or DRAM frequencies and modifying BL2 bootloader straps carry inherent risks of instability or data loss and are performed at your own risk.
-- **Third-Party Components & Recovery Binary:** `recovery/bl2.stock.bin` is a stock Hardkernel / Amlogic BL2 recovery image subject to its original vendor/upstream terms. External tools and libraries invoked or linked by this software (including Mlucas, Mesa / Panfrost, `dtc`, Armbian, and Debian/Ubuntu packages) remain governed by their respective upstream licenses.
+- **Third-Party Components:** External tools and libraries invoked or linked by this software (including Mlucas, Mesa / Panfrost, `dtc`, Armbian, and Debian/Ubuntu packages) are not bundled and remain governed by their respective upstream licenses. No proprietary vendor BL2 firmware is redistributed; each user backs up their own board's stock BL2 prior to RAM overclocking.

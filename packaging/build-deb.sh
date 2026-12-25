@@ -81,7 +81,6 @@ if (( GUI == 1 )); then
 fi
 
 # Recovery kit (Windows BL2 restore) and docs
-install -m 644 "${SRC}/recovery/bl2.stock.bin" "${ROOT}/usr/share/${PKG}/recovery/"
 install -m 644 "${SRC}/recovery/restore-bl2-sd.ps1" "${ROOT}/usr/share/${PKG}/recovery/"
 install -m 644 "${SRC}/README.md" "${ROOT}/usr/share/doc/${PKG}/README.md"
 cat > "${ROOT}/usr/share/doc/${PKG}/copyright" <<EOF
@@ -92,12 +91,6 @@ Source: ${HOMEPAGE}
 Files: *
 Copyright: 2026 tehvillagidiot
 License: MIT
-
-Files: usr/share/${PKG}/recovery/bl2.stock.bin
-Copyright: Hardkernel Co., Ltd. / Amlogic, Inc.
-License: other
- Stock vendor BL2 bootloader image, redistributed unmodified for recovery
- purposes only. Subject to its original vendor/upstream terms.
 
 License: MIT
 $(sed -e 's/^$/./' -e 's/^/ /' "${SRC}/LICENSE")

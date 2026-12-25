@@ -920,8 +920,8 @@ def _menu_cpu_oc():
     print("\n--- CPU Overclock ---")
     print(f"Board: {board['label']} | Caps: big {board['big_cap_mhz']} MHz / LITTLE {board['little_cap_mhz']} MHz @ {board['max_mv']} mV")
     print("  1) Preset: Stock max (schedutil, min 1000, boost OFF)")
-    print("  2) Preset: Safe Dynamic OC (schedutil, min 1000, big 2004 / LITTLE 1992 MHz)")
-    print(f"  3) Preset: Max Cap Dynamic (schedutil, min 1000, big {board['big_cap_mhz']} / LITTLE {board['little_cap_mhz']} MHz)")
+    print("  2) Preset: Safe Dynamic OC (ondemand, min 1000, big 2004 / LITTLE 1992 MHz)")
+    print(f"  3) Preset: Max Cap Dynamic (ondemand, min 1000, big {board['big_cap_mhz']} / LITTLE {board['little_cap_mhz']} MHz)")
     print(f"  4) Preset: Max Cap Locked (performance, big {board['big_cap_mhz']} / LITTLE {board['little_cap_mhz']} MHz)")
     print("  5) Custom per-cluster frequency & governor")
     print("  0) Back")
@@ -940,12 +940,12 @@ def _menu_cpu_oc():
         for pol in topo:
             target = 2004000 if pol["tier"] == "big" else 1992000
             cap = (board["big_cap_mhz"] if pol["tier"] == "big" else board["little_cap_mhz"]) * 1000
-            gov = "schedutil" if "schedutil" in pol["available_governors"] else pol["gov"]
+            gov = "ondemand" if "ondemand" in pol["available_governors"] else pol["gov"]
             payload["policies"][pol["policy"]] = {"gov": gov, "min_khz": pol["hw_min_khz"], "max_khz": min(target, cap)}
     elif choice == "3":
         for pol in topo:
             cap = (board["big_cap_mhz"] if pol["tier"] == "big" else board["little_cap_mhz"]) * 1000
-            gov = "schedutil" if "schedutil" in pol["available_governors"] else pol["gov"]
+            gov = "ondemand" if "ondemand" in pol["available_governors"] else pol["gov"]
             payload["policies"][pol["policy"]] = {"gov": gov, "min_khz": pol["hw_min_khz"], "max_khz": cap}
     elif choice == "4":
         for pol in topo:
@@ -1079,7 +1079,7 @@ def interactive_menu():
     while True:
         print(f"\n=== {APP_NAME} v{VERSION} Menu ===")
         print("  1) Live Monitor (500-2000 ms)")
-        print("  2) CPU Overclock (dynamic schedutil & locked presets, 15s auto-revert)")
+        print("  2) CPU Overclock (dynamic ondemand & locked presets, 15s auto-revert)")
         print("  3) CPU Turbo DT Overlay (Install / Uninstall)")
         print("  4) GPU Overclock (Mali-G52 up to 1000 MHz, overlay)")
         print("  5) RAM Overclock & Timing Straps (BL2 up to DDR4-3000)")

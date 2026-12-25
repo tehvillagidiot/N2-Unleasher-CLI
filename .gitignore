@@ -6,3 +6,4 @@ recovery/bl2.backup.bin
 .DS_Store
 *.tmp
 *.log
+dist/

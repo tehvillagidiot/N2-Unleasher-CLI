@@ -46,7 +46,36 @@ Standalone **zero-GTK headless CLI** for monitoring, stress-testing, and reversi
 | **System Utilities** | `systemd`, `util-linux` (`lsblk`, `findmnt`), `coreutils` (`dd`, `sha256sum`) | Persistence service, boot device detection & BL2 verification |
 | **Windows PowerShell** *(external recovery)* | PowerShell 5.1+ (Run as Administrator) | `recovery\restore-bl2-sd.ps1` |
 
-## Install & Build Instructions
+## Quick Install (.deb package, recommended)
+
+Download the package from the [latest release](https://github.com/tehvillagidiot/N2-Unleasher-CLI/releases/latest) and install it with `apt`, which pulls in all required dependencies automatically:
+
+```bash
+wget https://github.com/tehvillagidiot/N2-Unleasher-CLI/releases/download/v1.0.3/n2-unleasher-cli_1.0.3_all.deb
+sudo apt install ./n2-unleasher-cli_1.0.3_all.deb
+```
+
+- Installs `n2-unleasher-cli` and `n2-unleasher-helper` to `/usr/bin` and the Windows recovery kit to `/usr/share/n2-unleasher-cli/recovery/`. No GTK or X11 packages are pulled in.
+- `mlucas` is a *recommended* package and is installed automatically when available in your distribution's repositories.
+- **Upgrade:** install a newer `.deb` the same way. **Uninstall:** run `sudo n2-unleasher-cli revert` first (to return clocks to stock), then `sudo apt remove n2-unleasher-cli`. Saved state and your stock BL2 backup in `/var/lib/n2-unleasher/` are intentionally kept.
+- `n2-unleasher-cli` and the desktop [`n2-unleasher`](https://github.com/tehvillagidiot/N2-Unleasher) package conflict with each other (they ship the same commands); install only one.
+
+> **Upgrading from an `install.sh` user install?** `~/.local/bin` takes precedence over `/usr/bin`, so remove the old copy first:
+> ```bash
+> rm -f ~/.local/bin/n2-unleasher-cli ~/.local/bin/n2-unleasher-helper
+> rm -rf ~/.local/share/n2-unleasher-cli
+> ```
+
+### Build the .deb from Source
+Only `dpkg-deb` (part of `dpkg`) is needed; no root required:
+```bash
+git clone https://github.com/tehvillagidiot/N2-Unleasher-CLI.git
+cd N2-Unleasher-CLI
+./packaging/build-deb.sh          # -> dist/n2-unleasher-cli_<version>_all.deb
+sudo apt install ./dist/n2-unleasher-cli_*_all.deb
+```
+
+## Manual Install & Build Instructions
 
 ### 1. Clone the Repository
 ```bash
